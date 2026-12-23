@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autopoietic Canvas — Autonomous Stochastic Drawing</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --panel: #121620;
+      --border: #242b3d;
+      --text: #e6ecf8;
+      --muted: #8e9bb5;
+      --accent: #6ee7b7;
+      --warn: #fbbf24;
+      --veto: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      display: grid;
+      grid-template-columns: 1fr 310px;
+      gap: 16px;
+      padding: 16px;
+    }
+    @media (max-width: 900px) {
+      body { grid-template-columns: 1fr; }
+    }
+    .stage {
+      position: relative;
+      background: #07090d;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 70vh;
+    }
+    canvas#art {
+      width: 100%;
+      height: 100%;
+      max-height: calc(100vh - 32px);
+      display: block;
+    }
+    .hud {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1rem;
+      letter-spacing: 0.02em;
+    }
+    .sub {
+      margin: 4px 0 0;
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    button {
+      background: #1a2130;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    button:hover { border-color: var(--accent); background: #20293b; }
+    button.primary { border-color: var(--accent); color: var(--accent); }
+    button.veto { border-color: var(--veto); color: var(--veto); }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      color: var(--muted);
+      padding: 6px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .metric {
+      background: #0d1119;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .metric .label { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; }
+    .metric .val { font-size: 0.95rem; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    canvas#spark {
+      width: 100%;
+      height: 76px;
+      background: #0d1119;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .badge {
+      font-size: 0.74rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .badge span.veto-flash { color: var(--veto); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <canvas id="art" width="1080" height="760"></canvas>
+  </div>
+
+  <aside class="hud">
+    <div>
+      <h1>Autopoietic Canvas</h1>
+      <p class="sub">Non-stationary active-inference drawing with Hawkes jumps, salience decay, and critic vetoes.</p>
+    </div>
+
+    <div class="controls">
+      <button id="btnPause" class="primary">Pause</button>
+      <button id="btnVeto" class="veto">Veto Now</button>
+      <button id="btnImpulse">Perturb Regime</button>
+      <button id="btnExport">Export PNG</button>
+    </div>
+
+    <label class="toggle-row">
+      <span>Reproducibility Mode (Seeded)</span>
+      <input id="chkSeed" type="checkbox" />
+    </label>
+
+    <div class="metrics">
+      <div class="metric"><div class="label">Tick</div><div class="val" id="mTick">0</div></div>
+      <div class="metric"><div class="label">Hawkes λ</div><div class="val" id="mLambda">0.15</div></div>
+      <div class="metric"><div class="label">Temp τ</div><div class="val" id="mTemp">0.60</div></div>
+      <div class="metric"><div class="label">Veto Rate</div><div class="val" id="mVeto">0.0%</div></div>
+      <div class="metric"><div class="label">Bias</div><div class="val" id="mBias">0.00</div></div>
+      <div class="metric"><div class="label">Last Op</div><div class="val" id="mOp">ribbon</div></div>
+    </div>
+
+    <canvas id="spark" width="276" height="76"></canvas>
+
+    <div class="badge" id="statusLine">Entropy: Web Crypto hardware pool</div>
+  </aside>
+
+  <script>
+    class EntropySource {
+      constructor(seed = null) {
+        this.seed = seed;
+        this.pool = new Uint32Array(256);
+        this.cursor = this.pool.length;
+      }
+      setSeed(seed) {
+        this.seed = seed;
+        this.cursor = this.pool.length;
+      }
+      nextUniform() {
+        if (this.seed !== null) {
+          let t = (this.seed = (this.seed + 0x6d2b79f5) >>> 0);
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        }
+        if (this.cursor >= this.pool.length) {
+          crypto.getRandomValues(this.pool);
+          this.cursor = 0;
+        }
+        return this.pool[this.cursor++] / 4294967296;
+      }
+    }
+
+    class MetacognitiveCritic {
+      constructor() {
+        this.quadrants = [0, 0, 0, 0];
+        this.hues = new Float32Array(12);
+        this.vetoEma = 0;
+      }
+      biasFor(x, y, hue) {
+        const q = (x >= 0.5 ? 1 : 0) + (y >= 0.5 ? 2 : 0);
+        const h = Math.floor((((hue % 1) + 1) % 1) * 12) % 12;
+        return Math.min(1, (this.quadrants[q] * 0.6 + this.hues[h]) / 45);
+      }
+      record(x, y, hue, vetoed) {
+        const q = (x >= 0.5 ? 1 : 0) + (y >= 0.5 ? 2 : 0);
+        const h = Math.floor((((hue % 1) + 1) % 1) * 12) % 12;
+        for (let i = 0; i < 4; i++) this.quadrants[i] *= 0.985;
+        for (let i = 0; i < 12; i++) this.hues[i] *= 0.985;
+        if (!vetoed) {
+          this.quadrants[q] += 1;
+          this.hues[h] += 1;
+        }
+        this.vetoEma = 0.94 * this.vetoEma + 0.06 * (vetoed ? 1 : 0);
+      }
+    }
+
+    const art = document.getElementById("art");
+    const ctx = art.getContext("2d");
+    const spark = document.getElementById("spark");
+    const sctx = spark.getContext("2d");
+
+    // Offscreen salience grid (memory/surprise map)
+    const GW = 135, GH = 95;
+    const salience = new Float32Array(GW * GH);
+
+    const rng = new EntropySource(null);
+    const critic = new MetacognitiveCritic();
+
+    let paused = false;
+    let tick = 0;
+    let hawkesLambda = 0.15;
+    let temperature = 0.65;
+    let regimeHue = rng.nextUniform();
+    let anchor = { x: 0.5, y: 0.5 };
+    let forceVetoNext = false;
+    let pendingJump = false;
+    const history = [];
+
+    ctx.fillStyle = "#07090d";
+    ctx.fillRect(0, 0, art.width, art.height);
+
+    function sampleSalience(nx, ny) {
+      const gx = Math.max(0, Math.min(GW - 1, Math.floor(nx * GW)));
+      const gy = Math.max(0, Math.min(GH - 1, Math.floor(ny * GH)));
+      return salience[gy * GW + gx];
+    }
+
+    function depositSalience(nx, ny, radius, delta) {
+      const cx = Math.floor(nx * GW);
+      const cy = Math.floor(ny * GH);
+      const r = Math.max(1, Math.ceil(radius * GW));
+      for (let y = Math.max(0, cy - r); y <= Math.min(GH - 1, cy + r); y++) {
+        for (let x = Math.max(0, cx - r); x <= Math.min(GW - 1, cx + r); x++) {
+          const d2 = (x - cx) ** 2 + (y - cy) ** 2;
+          if (d2 <= r * r) {
+            const idx = y * GW + x;
+            salience[idx] = Math.max(0, Math.min(1, salience[idx] + delta * (1 - Math.sqrt(d2) / (r + 1))));
+          }
+        }
+      }
+    }
+
+    function stepEngine() {
+      tick++;
+      const dt = 1 / 60;
+
+      // Decay salience memory
+      for (let i = 0; i < salience.length; i++) salience[i] *= 0.996;
+
+      // Hawkes jump process for motif regime shifts
+      const mu = 0.12, alpha = 0.55, beta = 1.6;
+      hawkesLambda = mu + (hawkesLambda - mu) * Math.exp(-beta * dt);
+      if (pendingJump || rng.nextUniform() < 0.015) {
+        hawkesLambda += alpha;
+        pendingJump = false;
+      }
+      const regimeShift = rng.nextUniform() < 1 - Math.exp(-hawkesLambda * dt);
+      if (regimeShift) {
+        regimeHue = (regimeHue + 0.18 + rng.nextUniform() * 0.45) % 1;
+        anchor = { x: 0.15 + rng.nextUniform() * 0.7, y: 0.15 + rng.nextUniform() * 0.7 };
+      }
+
+      // Sample K candidate strokes & score via epistemic novelty + empowerment proxy
+      const candidates = [];
+      for (let i = 0; i < 28; i++) {
+        const spread = 0.08 + temperature * 0.24;
+        const x0 = Math.max(0.02, Math.min(0.98, anchor.x + (rng.nextUniform() - 0.5) * spread * 2));
+        const y0 = Math.max(0.02, Math.min(0.98, anchor.y + (rng.nextUniform() - 0.5) * spread * 2));
+        const angle = rng.nextUniform() * Math.PI * 2;
+        const len = 0.04 + rng.nextUniform() * 0.19;
+        const x1 = Math.max(0.02, Math.min(0.98, x0 + Math.cos(angle) * len));
+        const y1 = Math.max(0.02, Math.min(0.98, y0 + Math.sin(angle) * len));
+        const cx = (x0 + x1) * 0.5 + (rng.nextUniform() - 0.5) * 0.16;
+        const cy = (y0 + y1) * 0.5 + (rng.nextUniform() - 0.5) * 0.16;
+        const hue = (regimeHue + (rng.nextUniform() - 0.5) * 0.16 + 1) % 1;
+        const width = 1.2 + rng.nextUniform() * 7.5;
+
+        const sal = sampleSalience(x1, y1);
+        const bias = critic.biasFor(x1, y1, hue);
+        const epistemic = (1 - sal) * (0.4 + len);
+        const empowerment = Math.abs(sampleSalience(x1 + 0.03, y1) - sampleSalience(x1 - 0.03, y1));
+        const score = epistemic * 1.4 + empowerment * 2.2 - sal * (width / 10) - bias * 1.6;
+        candidates.push({ x0, y0, cx, cy, x1, y1, hue, width, score, bias });
+      }
+
+      // Boltzmann selection
+      const maxS = Math.max(...candidates.map(c => c.score));
+      const weights = candidates.map(c => Math.exp((c.score - maxS) / Math.max(0.05, temperature)));
+      const sumW = weights.reduce((a, b) => a + b, 0);
+      let r = rng.nextUniform() * sumW;
+      let chosen = candidates[candidates.length - 1];
+      for (let i = 0; i < candidates.length; i++) {
+        r -= weights[i];
+        if (r <= 0) { chosen = candidates[i]; break; }
+      }
+
+      // Critic veto check
+      const vetoProb = Math.min(0.82, Math.pow(chosen.bias, 1.45) * 0.95);
+      const vetoed = forceVetoNext || rng.nextUniform() < vetoProb;
+      forceVetoNext = false;
+
+      let op = "ribbon";
+      const px0 = chosen.x0 * art.width, py0 = chosen.y0 * art.height;
+      const pcx = chosen.cx * art.width, pcy = chosen.cy * art.height;
+      const px1 = chosen.x1 * art.width, py1 = chosen.y1 * art.height;
+
+      ctx.save();
+      if (vetoed) {
+        temperature = Math.min(2.2, temperature * 1.35 + 0.14);
+        op = rng.nextUniform() < 0.5 ? "carve_negative" : "diffuse_veto";
+        if (op === "carve_negative") {
+          ctx.globalCompositeOperation = "destination-out";
+          ctx.strokeStyle = "rgba(0,0,0,0.28)";
+          ctx.lineWidth = chosen.width * 2.4;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          ctx.moveTo(px0, py0);
+          ctx.quadraticCurveTo(pcx, pcy, px1, py1);
+          ctx.stroke();
+          depositSalience(chosen.x1, chosen.y1, 0.08, -0.35);
+        } else {
+          ctx.fillStyle = "rgba(7, 9, 13, 0.045)";
+          ctx.fillRect(0, 0, art.width, art.height);
+          for (let i = 0; i < salience.length; i++) salience[i] *= 0.9;
+        }
+      } else {
+        temperature = Math.max(0.25, temperature * 0.975);
+        op = chosen.width > 5.2 ? "filament" : (rng.nextUniform() < 0.3 ? "geodesic" : "ribbon");
+        const deg = Math.round(chosen.hue * 360);
+        ctx.strokeStyle = `hsla(${deg}, 78%, 62%, 0.42)`;
+        ctx.lineWidth = chosen.width;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(px0, py0);
+        ctx.quadraticCurveTo(pcx, pcy, px1, py1);
+        ctx.stroke();
+        depositSalience(chosen.x1, chosen.y1, 0.05, 0.25);
+        anchor = { x: chosen.x1, y: chosen.y1 };
+      }
+      ctx.restore();
+
+      critic.record(chosen.x1, chosen.y1, chosen.hue, vetoed);
+
+      history.push({ bias: chosen.bias, veto: vetoed ? 1 : 0 });
+      if (history.length > 140) history.shift();
+
+      // Update HUD
+      document.getElementById("mTick").textContent = String(tick);
+      document.getElementById("mLambda").textContent = hawkesLambda.toFixed(2);
+      document.getElementById("mTemp").textContent = temperature.toFixed(2);
+      document.getElementById("mVeto").textContent = `${(critic.vetoEma * 100).toFixed(1)}%`;
+      document.getElementById("mBias").textContent = chosen.bias.toFixed(2);
+      document.getElementById("mOp").textContent = op;
+
+      const status = document.getElementById("statusLine");
+      const modeLabel = rng.seed !== null ? `Seeded PRNG (#${rng.seed})` : "Web Crypto hardware pool";
+      status.innerHTML = vetoed
+        ? `Entropy: ${modeLabel} · <span class="veto-flash">VETO (${op})</span>`
+        : `Entropy: ${modeLabel} · Active inference`;
+
+      drawSparkline();
+    }
+
+    function drawSparkline() {
+      sctx.clearRect(0, 0, spark.width, spark.height);
+      if (history.length < 2) return;
+      sctx.strokeStyle = "#6ee7b7";
+      sctx.lineWidth = 1.5;
+      sctx.beginPath();
+      history.forEach((pt, i) => {
+        const x = (i / (history.length - 1)) * spark.width;
+        const y = spark.height - pt.bias * (spark.height - 10) - 5;
+        if (i === 0) sctx.moveTo(x, y); else sctx.lineTo(x, y);
+      });
+      sctx.stroke();
+
+      sctx.fillStyle = "#f87171";
+      history.forEach((pt, i) => {
+        if (pt.veto) {
+          const x = (i / (history.length - 1)) * spark.width;
+          sctx.fillRect(x - 1, 2, 2, 8);
+        }
+      });
+    }
+
+    function loop() {
+      if (!paused) stepEngine();
+      requestAnimationFrame(loop);
+    }
+
+    document.getElementById("btnPause").addEventListener("click", (e) => {
+      paused = !paused;
+      e.target.textContent = paused ? "Resume" : "Pause";
+    });
+    document.getElementById("btnVeto").addEventListener("click", () => { forceVetoNext = true; });
+    document.getElementById("btnImpulse").addEventListener("click", () => { pendingJump = true; });
+    document.getElementById("btnExport").addEventListener("click", () => {
+      const a = document.createElement("a");
+      a.download = `autopoietic-canvas-tick-${tick}.png`;
+      a.href = art.toDataURL("image/png");
+      a.click();
+    });
+    document.getElementById("chkSeed").addEventListener("change", (e) => {
+      rng.setSeed(e.target.checked ? 42026 : null);
+    });
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
